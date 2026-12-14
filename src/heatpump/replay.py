@@ -26,6 +26,7 @@ def replay_day(
     start: datetime,
     end: datetime,
     settings: PricePauseSettings,
+    budget_minutes_per_24h: int,
 ) -> ReplayResult:
     """Plan every ``replan_interval_hours`` from ``start`` to ``end``, as the controller would.
 
@@ -36,6 +37,7 @@ def replay_day(
     :param start: first moment of the day (UTC).
     :param end: end of the day (UTC); no pause starts at or after it.
     :param settings: ``price_pause`` section of the configuration.
+    :param budget_minutes_per_24h: the shared pause budget (``pause_budget.minutes_per_24h``).
     :raises ValueError: if the planner rejects the prices (a quarter that is not 15 minutes).
     """
     interval = timedelta(hours=settings.replan_interval_hours)
@@ -44,7 +46,9 @@ def replay_day(
     now = start
     while now < end:
         recent = [e for e in history if (e.ended_at or now) > now - budget.WINDOW]
-        plan = planner.plan_pauses(quarters, recent, now, settings)
+        plan = planner.plan_pauses(
+            quarters, recent, now, settings, budget_minutes_per_24h=budget_minutes_per_24h
+        )
         next_replan = min(now + interval, end)
         for pause in plan.pauses:
             if pause.start < now or pause.start >= next_replan:

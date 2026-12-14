@@ -11,6 +11,7 @@ from heatpump.models import Pause, PauseEvent, PauseKind, Plan, Quarter
 SLOT = timedelta(minutes=15)
 DAY_START = datetime(2026, 10, 21, 0, 0, tzinfo=UTC)
 SETTINGS = PricePauseSettings()
+BUDGET = 360
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -31,7 +32,12 @@ def plan_for(
 ) -> Plan:
     start = planner.floor_to_quarter(now)
     return planner.plan_pauses(
-        quarters_from(start, prices), history or [], now, settings, stove_pause=stove_pause
+        quarters_from(start, prices),
+        history or [],
+        now,
+        settings,
+        stove_pause=stove_pause,
+        budget_minutes_per_24h=BUDGET,
     )
 
 
@@ -48,7 +54,9 @@ def load_day(day: str) -> list[Quarter]:
 
 def plan_fixture_day(day: str) -> tuple[Plan, list[Quarter]]:
     quarters = load_day(day)
-    plan = planner.plan_pauses(quarters, [], quarters[0].start, SETTINGS)
+    plan = planner.plan_pauses(
+        quarters, [], quarters[0].start, SETTINGS, budget_minutes_per_24h=BUDGET
+    )
     return plan, quarters
 
 
@@ -155,7 +163,7 @@ def test_a_lower_minimum_saving_accepts_the_same_day() -> None:
 
 
 def test_no_prices_gives_a_plan_that_says_so() -> None:
-    plan = planner.plan_pauses([], [], DAY_START, SETTINGS)
+    plan = planner.plan_pauses([], [], DAY_START, SETTINGS, budget_minutes_per_24h=BUDGET)
     assert (plan.pauses, plan.reason) == ((), "no-prices")
 
 
@@ -315,6 +323,6 @@ def test_2026_02_19_pauses_over_the_morning_spike() -> None:
 
 def test_2026_09_23_follows_the_rules_and_saves_money() -> None:
     plan, quarters = plan_fixture_day("2026-09-23")
-    assert sum(p.minutes for p in plan.pauses) <= SETTINGS.budget_minutes_per_24h
+    assert sum(p.minutes for p in plan.pauses) <= BUDGET
     for pause in plan.pauses:
         assert net_saving_sek(pause, quarters, SETTINGS.heat_demand_kw) > 0

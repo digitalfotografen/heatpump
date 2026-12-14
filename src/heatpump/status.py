@@ -20,6 +20,7 @@ class PausedMinutes:
     price: float
     stove: float
     total: float
+    budget: float  # shared by price and stove pauses
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,7 @@ class Status:
                 "price": round(self.paused_24h.price, 1),
                 "stove": round(self.paused_24h.stove, 1),
                 "total": round(self.paused_24h.total, 1),
+                "budget": self.paused_24h.budget,
             },
             "next_pause": (
                 {"start": db.to_iso(self.next_pause.start), "end": db.to_iso(self.next_pause.end)}
@@ -91,6 +93,7 @@ def collect(
         price=budget.paused_minutes(events, since, now, now, PauseKind.PRICE),
         stove=budget.paused_minutes(events, since, now, now, PauseKind.STOVE),
         total=budget.paused_minutes(events, since, now, now),
+        budget=settings.pause_budget.minutes_per_24h,
     )
     zone = ZoneInfo(settings.location.timezone)
     next_fetch = prices.next_fetch_time(

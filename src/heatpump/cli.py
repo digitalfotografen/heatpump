@@ -298,7 +298,7 @@ def _status_table(report: status_module.Status, zone: ZoneInfo) -> Table:
         "Heating circuit": _number(last.heating_temp, " °C"),
         "Price now": _number(last.price_now, " SEK/kWh", 2),
         "Paused, last 24 h": f"price {minutes.price:.0f} min, stove {minutes.stove:.0f} min, "
-        f"total {minutes.total:.0f} min",
+        f"total {minutes.total:.0f} of {minutes.budget:.0f} min budget",
         "Next price pause": next_pause,
         "Next price fetch": _local(report.next_price_fetch, zone),
     }
@@ -440,7 +440,13 @@ def replay_command(
         typer.echo(f"No prices stored for {day}; run `heatpump prices fetch`.", err=True)
         raise typer.Exit(code=1)
     try:
-        result = replay.replay_day(found.quarters, day_start, day_end, settings.price_pause)
+        result = replay.replay_day(
+            found.quarters,
+            day_start,
+            day_end,
+            settings.price_pause,
+            settings.pause_budget.minutes_per_24h,
+        )
     except ValueError as error:
         typer.echo(f"Cannot replay: {error}", err=True)
         raise typer.Exit(code=1) from error
@@ -628,7 +634,13 @@ def plan_now(ctx: typer.Context) -> None:
         typer.echo("No prices stored from now on; run `heatpump prices fetch`.", err=True)
         raise typer.Exit(code=1)
     try:
-        plan = planner.plan_pauses(found.quarters, history, now, settings.price_pause)
+        plan = planner.plan_pauses(
+            found.quarters,
+            history,
+            now,
+            settings.price_pause,
+            budget_minutes_per_24h=settings.pause_budget.minutes_per_24h,
+        )
     except ValueError as error:
         typer.echo(f"Cannot plan: {error}", err=True)
         raise typer.Exit(code=1) from error

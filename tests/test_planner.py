@@ -11,6 +11,7 @@ from heatpump.models import Pause, PauseEvent, PauseKind, Quarter
 SLOT = timedelta(minutes=15)
 DAY_START = datetime(2026, 10, 21, 0, 0, tzinfo=UTC)
 SETTINGS = PricePauseSettings()
+BUDGET = 360
 
 
 def quarters_from(start: datetime, prices: Sequence[float | None]) -> list[Quarter]:
@@ -27,14 +28,26 @@ def plan_day(
     history: Sequence[PauseEvent] = (),
     now: datetime = DAY_START,
     settings: PricePauseSettings = SETTINGS,
+    budget_minutes_per_24h: int = BUDGET,
 ) -> list[Pause]:
     start = planner.floor_to_quarter(now)
-    return planner.plan_pauses(quarters_from(start, prices), list(history), now, settings).pauses
+    return planner.plan_pauses(
+        quarters_from(start, prices),
+        list(history),
+        now,
+        settings,
+        budget_minutes_per_24h=budget_minutes_per_24h,
+    ).pauses
 
 
 def price_event(start: datetime, minutes: int) -> PauseEvent:
     end = start + timedelta(minutes=minutes)
     return PauseEvent(kind=PauseKind.PRICE, started_at=start, planned_end=end, ended_at=end)
+
+
+def stove_event(start: datetime, minutes: int) -> PauseEvent:
+    end = start + timedelta(minutes=minutes)
+    return PauseEvent(kind=PauseKind.STOVE, started_at=start, planned_end=end, ended_at=end)
 
 
 def minutes_paused(pauses: Sequence[Pause]) -> float:
@@ -50,6 +63,7 @@ def assert_pauses_follow_rules(
     history: Sequence[PauseEvent],
     now: datetime,
     settings: PricePauseSettings,
+    budget_minutes: int = BUDGET,
 ) -> None:
     priced = {q.start for q in quarters}
     ordered = sorted(pauses, key=lambda p: p.start)
@@ -64,24 +78,23 @@ def assert_pauses_follow_rules(
     for before, after in zip(ordered, ordered[1:], strict=False):
         recovery = max(settings.recovery_min_minutes, before.minutes * settings.recovery_fraction)
         assert after.start - before.end >= timedelta(minutes=recovery), (before, after)
-    ended = [e for e in history if e.ended_at is not None]
+    ended = [e for e in history if e.kind is PauseKind.PRICE and e.ended_at is not None]
     if ended and ordered:
         last = max(ended, key=lambda e: e.ended_at)
         duration = (last.ended_at - last.started_at).total_seconds() / 60
         recovery = max(settings.recovery_min_minutes, duration * settings.recovery_fraction)
         assert ordered[0].start >= last.ended_at + timedelta(minutes=recovery)
-    assert_rolling_budget(ordered, quarters, history, now, settings)
+    assert_rolling_budget(ordered, history, now, budget_minutes)
 
 
 def assert_rolling_budget(
     pauses: Sequence[Pause],
-    quarters: Sequence[Quarter],
     history: Sequence[PauseEvent],
     now: datetime,
-    settings: PricePauseSettings,
+    budget_minutes: int,
 ) -> None:
-    """In every 24 h window that ends at a planned quarter end, the price pauses fit the budget."""
-    intervals = [(e.started_at, e.ended_at or now) for e in history if e.kind is PauseKind.PRICE]
+    """In every 24 h window that ends at a planned quarter end, all pauses fit the budget."""
+    intervals = [(e.started_at, e.ended_at or now) for e in history]
     intervals += [(p.start, p.end) for p in pauses]
     for pause in pauses:
         slot_end = pause.start + SLOT
@@ -91,7 +104,7 @@ def assert_rolling_budget(
                 max(0.0, (min(b, slot_end) - max(a, window_start)).total_seconds() / 60)
                 for a, b in intervals
             )
-            assert used <= settings.budget_minutes_per_24h + 1e-6, (slot_end, used)
+            assert used <= budget_minutes + 1e-6, (slot_end, used)
             slot_end += SLOT
 
 
@@ -147,7 +160,7 @@ def test_a_long_spike_is_capped_at_the_maximum_pause() -> None:
 def test_a_flat_day_still_follows_the_rules() -> None:
     # Whether a flat day is worth pausing is decided by the scoring in phase 4.
     pauses = plan_day(flat_day())
-    assert minutes_paused(pauses) <= SETTINGS.budget_minutes_per_24h
+    assert minutes_paused(pauses) <= BUDGET
     assert_pauses_follow_rules(
         pauses, quarters_from(DAY_START, flat_day()), [], DAY_START, SETTINGS
     )
@@ -156,8 +169,8 @@ def test_a_flat_day_still_follows_the_rules() -> None:
 def test_the_budget_is_the_total_paused_minutes() -> None:
     prices = [1.0 + (i % 7) for i in range(96)]
     pauses = plan_day(prices)
-    assert minutes_paused(pauses) <= SETTINGS.budget_minutes_per_24h
-    assert minutes_paused(pauses) >= 0.75 * SETTINGS.budget_minutes_per_24h
+    assert minutes_paused(pauses) <= BUDGET
+    assert minutes_paused(pauses) >= 0.75 * BUDGET
 
 
 def test_a_half_spent_budget_leaves_half_to_plan() -> None:
@@ -166,7 +179,7 @@ def test_a_half_spent_budget_leaves_half_to_plan() -> None:
     prices = [1.0 + (i % 7) for i in range(96)]
     pauses = plan_day(prices, history, now)
     before_history_ages_out = [p for p in pauses if p.end <= now + timedelta(hours=14)]
-    assert 0 < minutes_paused(before_history_ages_out) <= SETTINGS.budget_minutes_per_24h - 180
+    assert 0 < minutes_paused(before_history_ages_out) <= BUDGET - 180
     quarters = quarters_from(planner.floor_to_quarter(now), prices)
     assert_pauses_follow_rules(pauses, quarters, history, now, SETTINGS)
 
@@ -198,7 +211,7 @@ def test_old_pauses_leave_the_rolling_window() -> None:
     now = DAY_START + timedelta(hours=12)
     history = [price_event(now - timedelta(hours=30), 180)]  # more than 24 h ago
     pauses = plan_day([1.0 + (i % 7) for i in range(96)], history, now)
-    assert minutes_paused(pauses) >= 0.75 * SETTINGS.budget_minutes_per_24h
+    assert minutes_paused(pauses) >= 0.75 * BUDGET
 
 
 def test_budget_comes_back_as_old_pauses_age_out_during_the_horizon() -> None:
@@ -227,17 +240,19 @@ def test_recovery_after_a_recent_pause_blocks_the_next_quarters() -> None:
     assert_pauses_follow_rules(pauses, quarters, history, now, SETTINGS)
 
 
-def test_a_stove_pause_in_history_does_not_use_price_budget_or_recovery() -> None:
+def test_a_stove_pause_in_history_uses_the_budget_but_not_price_recovery() -> None:
     now = DAY_START + timedelta(hours=12)
-    stove = PauseEvent(
-        kind=PauseKind.STOVE,
-        started_at=now - timedelta(hours=5),
-        planned_end=now - timedelta(minutes=5),
-        ended_at=now - timedelta(minutes=5),
-    )
+    stove = stove_event(now - timedelta(hours=5), 295)  # ended 5 minutes ago
     prices = [9.0] * 2 + [1.0] * 94
     pauses = plan_day(prices, [stove], now)
-    assert pauses[0].start == planner.floor_to_quarter(now)
+    assert pauses[0].start == planner.floor_to_quarter(now)  # no price recovery after a stove pause
+    assert minutes_paused(pauses) <= BUDGET - 295  # only 65 minutes are left in the window
+
+
+def test_a_stove_pause_that_used_the_whole_budget_leaves_no_price_pauses() -> None:
+    now = DAY_START + timedelta(hours=12)
+    stove = stove_event(now - timedelta(hours=7), 360)
+    assert plan_day([9.0] * 8 + [1.0] * 40, [stove], now) == ()  # it ages out after the horizon
 
 
 def test_quarters_without_a_price_are_never_paused() -> None:
@@ -262,17 +277,17 @@ def test_quarters_before_now_are_ignored() -> None:
     now = DAY_START + timedelta(hours=1)
     prices = [9.0] * 4 + [1.0] * 92  # the expensive hour is already over
     quarters = quarters_from(DAY_START, prices)
-    pauses = planner.plan_pauses(quarters, [], now, SETTINGS).pauses
+    pauses = planner.plan_pauses(quarters, [], now, SETTINGS, budget_minutes_per_24h=BUDGET).pauses
     assert all(p.start >= now for p in pauses)
 
 
 def test_no_quarters_gives_no_pauses() -> None:
-    assert planner.plan_pauses([], [], DAY_START, SETTINGS).pauses == ()
+    plan = planner.plan_pauses([], [], DAY_START, SETTINGS, budget_minutes_per_24h=BUDGET)
+    assert plan.pauses == ()
 
 
 def test_zero_budget_gives_no_pauses() -> None:
-    settings = PricePauseSettings(budget_minutes_per_24h=0)
-    assert plan_day([1.0 + (i % 5) for i in range(96)], settings=settings) == ()
+    assert plan_day([1.0 + (i % 5) for i in range(96)], budget_minutes_per_24h=0) == ()
 
 
 def test_recovery_longer_than_the_pause_spaces_pauses_further_apart() -> None:
@@ -324,14 +339,14 @@ def test_recovery_is_half_the_pause_but_at_least_the_minimum() -> None:
 
 
 def test_rules_from_settings() -> None:
-    rules = planner.PauseRules.from_settings(SETTINGS)
+    rules = planner.PauseRules.from_settings(SETTINGS, BUDGET)
     assert (rules.min_slots, rules.max_slots, rules.recovery_min_slots) == (2, 12, 2)
     assert rules.budget_minutes == 360
 
 
 def test_settings_with_max_below_min_are_rejected() -> None:
     with pytest.raises(ValueError, match="max_minutes"):
-        planner.PauseRules.from_settings(PricePauseSettings(min_minutes=60, max_minutes=30))
+        planner.PauseRules.from_settings(PricePauseSettings(min_minutes=60, max_minutes=30), BUDGET)
 
 
 # --- property test ----------------------------------------------------------
@@ -358,18 +373,20 @@ def random_day(seed: int):
             break
         history.append(price_event(start, length))
         cursor = start + timedelta(minutes=length)
+    budget_minutes = rng.choice([0, 90, 180, 360])
     settings = PricePauseSettings(
-        budget_minutes_per_24h=rng.choice([0, 90, 180, 360]),
         max_minutes=rng.choice([60, 120, 180]),
         recovery_fraction=rng.choice([0.5, 1.0]),
     )
-    return now, prices, history, settings
+    return now, prices, history, settings, budget_minutes
 
 
 @pytest.mark.parametrize("seed", range(200))
 def test_random_days_never_violate_the_rules(seed: int) -> None:
-    now, prices, history, settings = random_day(seed)
+    now, prices, history, settings, budget_minutes = random_day(seed)
     start = planner.floor_to_quarter(now)
     quarters = quarters_from(start, prices)
-    pauses = planner.plan_pauses(quarters, history, now, settings).pauses
-    assert_pauses_follow_rules(pauses, quarters, history, now, settings)
+    pauses = planner.plan_pauses(
+        quarters, history, now, settings, budget_minutes_per_24h=budget_minutes
+    ).pauses
+    assert_pauses_follow_rules(pauses, quarters, history, now, settings, budget_minutes)

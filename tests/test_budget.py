@@ -45,11 +45,6 @@ def test_paused_minutes_filters_by_kind() -> None:
     assert budget.paused_minutes(events, window_start, NOW, NOW) == 105
 
 
-def test_price_paused_minutes_last_24h_ignores_stove_pauses() -> None:
-    events = [event(300, 60), event(100, 240, kind=PauseKind.STOVE)]
-    assert budget.price_paused_minutes_last_24h(events, NOW) == 60
-
-
 def test_recovery_after_a_long_pause_is_half_the_pause() -> None:
     events = [event(130, 120)]  # ended 10 minutes ago
     assert budget.recovery_until(events, 0.5, 30) == NOW - timedelta(minutes=10) + timedelta(
@@ -79,3 +74,15 @@ def test_paused_minutes_per_slot_splits_an_event_across_quarters() -> None:
     events = [event(40, 25)]  # 11:20 to 11:45
     minutes = budget.paused_minutes_per_slot(events, first_slot, 4, NOW)
     assert minutes == [10, 15, 0, 0]
+
+
+def test_paused_minutes_per_slot_counts_stove_pauses_too() -> None:
+    first_slot = NOW - timedelta(minutes=45)
+    events = [event(45, 30, kind=PauseKind.STOVE)]  # the first two quarters
+    assert budget.paused_minutes_per_slot(events, first_slot, 3, NOW) == [15, 15, 0]
+
+
+def test_minutes_left_counts_price_and_stove_and_never_goes_negative() -> None:
+    events = [event(180, 60), event(120, 90, kind=PauseKind.STOVE)]
+    assert budget.minutes_left(events, NOW, 360) == 210
+    assert budget.minutes_left(events, NOW, 100) == 0

@@ -8,6 +8,7 @@ from heatpump.config import (
     CONFIG_ENV_VAR,
     ConfigError,
     MissingSecretError,
+    PricePauseSettings,
     Settings,
     load_settings,
     mqtt_credentials,
@@ -30,7 +31,7 @@ def test_example_config_loads_and_matches_plan() -> None:
     assert settings.relay.pin == "GPB0"
     assert settings.heating.i2c_address == 0x66
     assert settings.tibber.fetch_after_local_time == time(14, 0)
-    assert settings.price_pause.budget_minutes_per_24h == 360
+    assert settings.pause_budget.minutes_per_24h == 360
     assert settings.stove.cold_below_c == 40
     assert settings.guard.max_paused_minutes_per_24h == 720
 
@@ -39,6 +40,15 @@ def test_defaults_are_safe_for_a_dev_machine() -> None:
     settings = Settings()
     assert settings.relay.driver == "dry-run"
     assert settings.heating.enabled is False
+
+
+def test_the_pause_budget_has_its_own_section() -> None:
+    assert Settings().pause_budget.minutes_per_24h == 360
+
+
+def test_the_old_price_budget_key_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="budget_minutes_per_24h"):
+        PricePauseSettings(budget_minutes_per_24h=360)
 
 
 def test_unknown_key_is_rejected(tmp_path: Path) -> None:

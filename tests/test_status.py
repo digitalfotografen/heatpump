@@ -74,5 +74,11 @@ def test_status_collects_the_last_tick_pause_minutes_and_next_pause() -> None:
     assert result.next_pause == upcoming
     assert result.service_running
     as_dict = result.as_dict()
-    assert as_dict["paused_minutes_24h"] == {"price": 60.0, "stove": 30.0, "total": 90.0}
+    assert result.paused_24h.budget == 360
+    assert as_dict["paused_minutes_24h"] == {
+        "price": 60.0,
+        "stove": 30.0,
+        "total": 90.0,
+        "budget": 360,
+    }
     assert as_dict["next_pause"]["start"] == "2026-10-21T14:00:00+00:00"

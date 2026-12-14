@@ -10,7 +10,13 @@ import pytest
 
 from heatpump import controller as controller_module
 from heatpump import db
-from heatpump.config import ControlSettings, DatabaseSettings, MqttSettings, Settings
+from heatpump.config import (
+    ControlSettings,
+    DatabaseSettings,
+    MqttSettings,
+    PauseBudgetSettings,
+    Settings,
+)
 from heatpump.controller import Controller, run_service, run_ticks
 from heatpump.models import ControlMode, Pause, PauseKind, Quarter, TemperatureReading
 from heatpump.relay import DryRunRelay, ServiceAlreadyRunning, ServiceLock, service_running
@@ -179,8 +185,12 @@ def test_a_burning_stove_pauses_and_a_cold_one_resumes_after_the_minimum() -> No
     assert event.kind is PauseKind.STOVE and event.end_reason == "stove_cold"
 
 
+def with_budget(minutes: int) -> Settings:
+    return Settings(pause_budget=PauseBudgetSettings(minutes_per_24h=minutes))
+
+
 def test_the_stove_pause_stops_at_six_hours_and_recovery_follows() -> None:
-    r = rig(peaks=())
+    r = rig(peaks=(), settings=with_budget(24 * 60))  # the 6 h cap, not the budget, ends it
     r.tick(80.0)  # the pause starts at 12:01
     assert r.run_until(T0 + timedelta(hours=6), 80.0).mode is ControlMode.PAUSED_STOVE
     released = r.tick(80.0)
@@ -191,7 +201,7 @@ def test_the_stove_pause_stops_at_six_hours_and_recovery_follows() -> None:
     assert r.run_until(T0 + timedelta(hours=9, minutes=5), 80.0).mode is ControlMode.PAUSED_STOVE
 
 
-def test_stove_pauses_are_not_charged_to_the_price_budget_but_overrule_the_plan() -> None:
+def test_a_stove_pause_overrules_the_plan_and_leaves_the_rest_of_the_budget() -> None:
     r = rig()
     r.run_until(T0 + 30 * MINUTE)
     first_plan = r.controller.plan
@@ -201,7 +211,9 @@ def test_stove_pauses_are_not_charged_to_the_price_budget_but_overrule_the_plan(
     plan = r.controller.plan
     assert plan is not None and first_plan is not None and plan.id != first_plan.id
     assert all(p.start >= T0 + timedelta(hours=6) for p in plan.pauses)  # the evening peak is gone
-    assert any(p.start >= MORNING_PEAK[0] for p in plan.pauses)  # budget moved to the next peak
+    assert any(
+        p.start >= MORNING_PEAK[0] for p in plan.pauses
+    )  # the budget left goes to the next peak
 
 
 def test_lighting_the_stove_during_a_price_pause_switches_without_a_gap() -> None:
@@ -229,6 +241,53 @@ def test_a_stove_may_pause_during_the_recovery_after_a_price_pause() -> None:
     pause = first_price_pause(r)
     assert r.run_until(pause.end + 10 * MINUTE).mode is ControlMode.RECOVERY
     assert r.tick(80.0).mode is ControlMode.PAUSED_STOVE
+    assert r.relay.read()
+
+
+# --- the shared budget -------------------------------------------------------
+
+
+def test_the_budget_ends_a_stove_pause_and_recovery_follows() -> None:
+    r = rig(peaks=(), settings=with_budget(120))
+    r.tick(80.0)  # the pause starts at 12:01
+    assert r.run_until(T0 + 120 * MINUTE, 80.0).mode is ControlMode.PAUSED_STOVE
+    assert r.tick(80.0).mode is ControlMode.RECOVERY  # 120 minutes used at 14:01
+    assert not r.relay.read()
+    assert r.events()[0].end_reason == "budget"
+    after_recovery = T0 + timedelta(hours=3, minutes=5)  # recovery is 60 minutes
+    assert r.run_until(after_recovery, 80.0).mode is ControlMode.RUNNING  # nothing left
+    assert not r.relay.read()
+
+
+def test_no_stove_pause_starts_with_less_than_the_minimum_left() -> None:
+    r = Rig(peaks=(), settings=with_budget(120))
+    started = T0 - timedelta(hours=5)
+    event_id = db.open_pause_event(r.conn, PauseKind.PRICE, started, started + 100 * MINUTE)
+    db.close_pause_event(r.conn, event_id, started + 100 * MINUTE, "plan_ended")  # 20 min left
+    r.stove_reads(20.0)
+    r.start()
+    assert r.tick(80.0).mode is ControlMode.RUNNING
+    assert not r.relay.read()
+
+
+def test_a_stove_lit_during_a_price_pause_with_little_budget_left_does_not_take_over() -> None:
+    r = rig(settings=with_budget(35))  # the plan's 30 min pause leaves 5 min
+    pause = first_price_pause(r)
+    assert pause.minutes == 30
+    r.run_until(pause.start + 10 * MINUTE)
+    assert r.tick(80.0).mode is ControlMode.PAUSED_PRICE  # 25 min left: no stove pause
+    assert r.run_until(pause.end + MINUTE, 80.0).mode is ControlMode.RECOVERY
+    (price,) = r.events()
+    assert price.kind is PauseKind.PRICE and price.end_reason == "plan_ended"
+    assert price.ended_at <= pause.end + MINUTE
+
+
+def test_a_stove_pause_starts_again_when_old_minutes_leave_the_window() -> None:
+    r = rig(peaks=(), settings=with_budget(120))
+    r.tick(80.0)  # 12:01 to 14:01, then the budget is spent
+    day_later = T0 + timedelta(hours=24)
+    assert r.run_until(day_later + 25 * MINUTE, 80.0).mode is ControlMode.RUNNING  # 24 min free
+    assert r.run_until(day_later + 32 * MINUTE, 80.0).mode is ControlMode.PAUSED_STOVE  # 30 free
     assert r.relay.read()
 
 
