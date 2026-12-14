@@ -56,13 +56,16 @@ class TibberSettings(_Section):
 class PricePauseSettings(_Section):
     min_minutes: int = Field(default=30, gt=0)
     max_minutes: int = Field(default=180, gt=0)
-    budget_minutes_per_24h: int = Field(default=360, ge=0)
     recovery_fraction: float = Field(default=0.5, ge=0)
     recovery_min_minutes: int = Field(default=30, ge=0)
     min_expected_saving_sek: float = Field(default=1.0, ge=0)
     heat_demand_kw: float = Field(default=1.0, gt=0)
     replan_interval_hours: float = Field(default=6, gt=0)
     replan_interval_while_burning_hours: float = Field(default=1, gt=0)
+
+
+class PauseBudgetSettings(_Section):
+    minutes_per_24h: int = Field(default=360, ge=0)  # price and stove pauses together
 
 
 class StoveSettings(_Section):
@@ -137,6 +140,7 @@ class Settings(_Section):
     location: LocationSettings = LocationSettings()
     tibber: TibberSettings = TibberSettings()
     price_pause: PricePauseSettings = PricePauseSettings()
+    pause_budget: PauseBudgetSettings = PauseBudgetSettings()
     stove: StoveSettings = StoveSettings()
     weather: WeatherSettings = WeatherSettings()
     guard: GuardSettings = GuardSettings()

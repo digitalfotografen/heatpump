@@ -16,10 +16,10 @@ The Rego 637 pauses the heat pump, including hot water, when the EXT input is cl
 
 | Reason | Trigger | Rules |
 |---|---|---|
-| **Price pause** | The planner has put this quarter in a pause | ≥ 30 min, ≤ 3 h per pause, ≤ 6 h per rolling 24 h, recovery after a pause = pause / 2 but ≥ 30 min, only when the plan's expected saving is above a minimum, never when prices for the current quarter are missing |
-| **Stove pause** | Stove exhaust temperature ≥ 50 °C (configurable), ends at ≤ 40 °C (threshold − hysteresis) | ≥ 30 min, ≤ 6 h in a row, then recovery = pause / 2 (≥ 30 min), after which it may pause again if still burning. Not charged to the price budget. Never when the stove feed is stale. |
+| **Price pause** | The planner has put this quarter in a pause | ≥ 30 min, ≤ 3 h per pause, ≤ 6 h per rolling 24 h together with stove pauses (shared budget), recovery after a pause = pause / 2 but ≥ 30 min, only when the plan's expected saving is above a minimum, never when prices for the current quarter are missing |
+| **Stove pause** | Stove exhaust temperature ≥ 50 °C (configurable), ends at ≤ 40 °C (threshold − hysteresis) | ≥ 30 min, ≤ 6 h in a row, then recovery = pause / 2 (≥ 30 min), after which it may pause again if still burning. Charged to the shared 6 h budget: starts only if ≥ 30 min of it is left, ends when it is used up. Never when the stove feed is stale. |
 
-A stove pause overrides the price plan. While the stove burns the planner is re-run every hour so that the price budget is spent on the next-best peaks instead of the one the stove already covers. Pausing is allowed all year: in summer the pump only makes hot water, and blocking that in price peaks is wanted.
+A stove pause overrides the price plan. Price and stove pauses share one rolling 24 h budget (`pause_budget.minutes_per_24h`), because the stove on the middle floor cannot heat the basement: a fire uses up pause time instead of moving the price pauses to later peaks (changed 2026-12-14, after the house got too cold below 0 °C). While the stove burns the planner is re-run every hour with what is left of the budget. Pausing is allowed all year: in summer the pump only makes hot water, and blocking that in price peaks is wanted.
 
 A **safety guard** sits between the decision and the relay and can only ever *release* the relay. It has the last word.
 
@@ -80,13 +80,15 @@ tibber:
 price_pause:
   min_minutes: 30
   max_minutes: 180
-  budget_minutes_per_24h: 360
   recovery_fraction: 0.5         # recovery = pause * fraction
   recovery_min_minutes: 30
   min_expected_saving_sek: 1.0   # per plan horizon; below this, no price pauses
   heat_demand_kw: 1.0            # flat demand used for scoring until outdoor-based demand exists
   replan_interval_hours: 6
   replan_interval_while_burning_hours: 1
+
+pause_budget:
+  minutes_per_24h: 360           # price + stove pauses together, rolling 24 h
 
 stove:
   temperature_topic: stove/temperature
@@ -157,7 +159,7 @@ Input: `quarters` (sorted list of `Quarter(start, price)` from *now* rounded dow
 
 Algorithm, a port of model 2b with model 3's rules and the lessons from §5 of the findings:
 
-1. **Budget left** = `budget_minutes_per_24h` − price-paused minutes in the last 24 h (from history), counted on a rolling window that moves across the horizon.
+1. **Budget left** = `pause_budget.minutes_per_24h` − paused minutes of every kind (price and stove) in the last 24 h (from history), counted on a rolling window that moves across the horizon.
 2. **Blocked quarters**: the current stove pause interval and its recovery window afterwards; the recovery window of the last price pause; quarters without a price.
 3. **Greedy growth** (`pick_pauses_with_hold`): walk quarters from most to least expensive; a quarter adjacent to an existing pause extends it, otherwise start a new pause from the most expensive 2-quarter window containing it. Reject any step that breaks `follows_pause_rules`: min 2 quarters, max 12, recovery gap ≥ max(2, len / 2) quarters after every pause, budget not exceeded.
 4. **Score each pause by ne/t saving**: `demand_kw × 0.25 h × (Σ price during pause − Σ price during catch-up)`, where catch-up is the same number of quarters immediately after the pause. Drop pauses with net saving ≤ 0 and give their budget back to the next candidate. This is what removes the "late evening pause paid back at tomorrow's morning price" losses.

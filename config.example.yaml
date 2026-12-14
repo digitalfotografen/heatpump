@@ -16,13 +16,15 @@ tibber:
 price_pause:
   min_minutes: 30
   max_minutes: 180
-  budget_minutes_per_24h: 360
   recovery_fraction: 0.5              # run at least pause * fraction after a pause ...
   recovery_min_minutes: 30            # ... but never less than this
   min_expected_saving_sek: 1.0        # per planning horizon; below this, no price pauses
   heat_demand_kw: 1.0                 # flat demand used for scoring until outdoor-based demand exists
   replan_interval_hours: 6
   replan_interval_while_burning_hours: 1
+
+pause_budget:
+  minutes_per_24h: 360              # price + stove pauses together, rolling 24 h
 
 stove:
   temperature_topic: stove/temperature

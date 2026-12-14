@@ -105,6 +105,7 @@ def test_status_shows_mode_relay_and_pause_minutes(config_path: Path, conn) -> N
     assert result.exit_code == 0, result.output
     assert "paused_price" in result.output
     assert "1.25" in result.output  # price now
+    assert "of 360 min budget" in result.output
 
 
 def test_status_json_is_machine_readable(config_path: Path, conn) -> None:
@@ -114,7 +115,7 @@ def test_status_json_is_machine_readable(config_path: Path, conn) -> None:
     data = json.loads(result.output)
     assert data["mode"] == "paused_stove" and data["relay_actual"] is True
     assert data["service_running"] is False
-    assert set(data["paused_minutes_24h"]) == {"price", "stove", "total"}
+    assert set(data["paused_minutes_24h"]) == {"price", "stove", "total", "budget"}
 
 
 # --- pauses and log ----------------------------------------------------------

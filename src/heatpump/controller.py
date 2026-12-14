@@ -4,7 +4,9 @@ Each tick decides which pause (if any) is wanted, asks the guard, drives the rel
 back and writes one ``control_log`` row. Pauses are recorded as ``pause_events`` and the
 controller rebuilds its memory from them after a restart. The pump may run in five modes
 (:class:`~heatpump.models.ControlMode`); a stove pause overrules the price plan, and every
-pause, whatever its kind, is followed by a recovery in which no new pause starts.
+pause, whatever its kind, is followed by a recovery in which no new pause starts. Price and stove
+pauses share one rolling 24 h budget: a stove pause starts only if at least its minimum length is
+left, and any pause ends when the budget is used up.
 
 The relay is only ever touched here, always through the guard (plan §2).
 """
@@ -169,12 +171,18 @@ class Controller:
         price = quarter.energy if quarter else None
         plan_id = state.plan.id if state.plan else None
 
-        self._end_pause_if_over(now, stove_state)
+        events = db.pause_events_since(self._conn, now - budget.WINDOW)
+        left = budget.minutes_left(events, now, self._settings.pause_budget.minutes_per_24h)
+        stove_may_start = left >= self._settings.stove.min_pause_minutes
+        self._end_pause_if_over(now, stove_state, left, stove_may_start)
         events = db.pause_events_since(self._conn, now - budget.WINDOW)
         recovery_end, recovery_after = self._recovery(events)
         recovering = state.active is None and recovery_end > now
         wanted = self._wanted_pause(
-            now, burning, recovering, stove_blocked=recovering and recovery_after is PauseKind.STOVE
+            now,
+            burning and stove_may_start,
+            recovering,
+            stove_blocked=recovering and recovery_after is PauseKind.STOVE,
         )
         guard = decide(
             wanted is not None,
@@ -210,10 +218,15 @@ class Controller:
 
     # --- which pause is wanted ---------------------------------------------
 
-    def _end_pause_if_over(self, now: datetime, stove_state: StoveState) -> None:
-        """Close the active pause once its own rules say it is over."""
+    def _end_pause_if_over(
+        self, now: datetime, stove_state: StoveState, budget_left: float, stove_may_start: bool
+    ) -> None:
+        """Close the active pause once the shared budget or its own rules say it is over."""
         active = self.state.active
         if active is None:
+            return
+        if budget_left <= 0:
+            self._close_active(now, "budget")
             return
         elapsed = now - active.started_at
         if active.kind is PauseKind.STOVE:
@@ -228,7 +241,7 @@ class Controller:
                 )
             return
         settings = self._settings.price_pause
-        if stove_state is StoveState.BURNING:
+        if stove_state is StoveState.BURNING and stove_may_start:
             return  # the stove takes over from this price pause
         if not self._plan_covers(now) and elapsed >= timedelta(minutes=settings.min_minutes):
             self._close_active(now, "plan_ended")
@@ -397,6 +410,7 @@ class Controller:
                 self._settings.price_pause,
                 stove_pause,
                 self._settings.stove,
+                budget_minutes_per_24h=self._settings.pause_budget.minutes_per_24h,
             )
         except ValueError:
             log.exception("The planner failed; planning no price pauses")

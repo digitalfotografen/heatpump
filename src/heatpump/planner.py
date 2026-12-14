@@ -2,8 +2,9 @@
 
 A pure function with no I/O. It is a port of ``pick_pauses_with_hold`` and
 ``follows_pause_rules`` from the simulation study (``heatpump_models.py``), extended with a
-rolling 24 h budget, the recovery after the last pause, quarters without a price, a stove pause
-as a blocked interval, and a price pause that is already in progress.
+rolling 24 h budget shared with the stove pauses, the recovery after the last pause, quarters
+without a price, a stove pause as a blocked interval, and a price pause that is already in
+progress.
 
 Every pause is scored by its net saving: the price of the paused quarters minus the price of the
 same number of quarters right after it, where the pump catches up. Pauses that do not save money
@@ -37,7 +38,7 @@ class PauseRules:
     budget_minutes: float = 0
 
     @classmethod
-    def from_settings(cls, settings: PricePauseSettings) -> "PauseRules":
+    def from_settings(cls, settings: PricePauseSettings, budget_minutes: float) -> "PauseRules":
         """:raises ValueError: if ``max_minutes`` cannot hold a pause of ``min_minutes``."""
         min_slots = math.ceil(settings.min_minutes / SLOT_MINUTES)
         max_slots = settings.max_minutes // SLOT_MINUTES
@@ -51,7 +52,7 @@ class PauseRules:
             max_slots=max_slots,
             recovery_fraction=settings.recovery_fraction,
             recovery_min_slots=math.ceil(settings.recovery_min_minutes / SLOT_MINUTES),
-            budget_minutes=settings.budget_minutes_per_24h,
+            budget_minutes=budget_minutes,
         )
 
     def recovery_slots(self, pause_slots: int) -> int:
@@ -153,22 +154,26 @@ def plan_pauses(
     settings: PricePauseSettings,
     stove_pause: Pause | None = None,
     stove_settings: StoveSettings | None = None,
+    *,
+    budget_minutes_per_24h: int,
 ) -> Plan:
     """Plan price pauses from the current quarter to the end of the known prices.
 
     :param quarters: stored prices; quarters before the current one are ignored and a quarter
         that is missing (or has no price) is never paused.
-    :param history: pause events of the last 24 h, from the database. A price pause without an
-        end is in progress and is kept until its minimum length.
+    :param history: pause events of the last 24 h, from the database. Price and stove pauses
+        both count against the budget. A price pause without an end is in progress and is kept
+        until its minimum length.
     :param now: the current time.
     :param settings: ``price_pause`` section of the configuration.
     :param stove_pause: the current stove pause, if any; it and the recovery after it are blocked.
     :param stove_settings: ``stove`` section, for the recovery after the stove pause (default
         settings if omitted).
+    :param budget_minutes_per_24h: paused minutes allowed in any 24 h window, price and stove.
     :return: the plan; its pauses are price pauses in time order, aligned to quarters.
     :raises ValueError: if a quarter is not 15 minutes long or the pause lengths are inconsistent.
     """
-    rules = PauseRules.from_settings(settings)
+    rules = PauseRules.from_settings(settings, budget_minutes_per_24h)
     stove_settings = stove_settings or StoveSettings()
     first_slot = floor_to_quarter(now)
     prices = _prices_on_grid(quarters, first_slot)

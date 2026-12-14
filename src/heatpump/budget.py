@@ -39,19 +39,17 @@ def paused_minutes(
     )
 
 
-def price_paused_minutes_last_24h(events: Sequence[PauseEvent], now: datetime) -> float:
-    """Price-pause minutes in the last 24 h; stove pauses are not charged to the price budget."""
-    return paused_minutes(events, now - WINDOW, now, now, PauseKind.PRICE)
+def minutes_left(events: Sequence[PauseEvent], now: datetime, budget_minutes: float) -> float:
+    """Minutes of the shared budget still free in the 24 h before ``now``, price and stove."""
+    return max(0.0, budget_minutes - paused_minutes(events, now - WINDOW, now, now))
 
 
 def paused_minutes_per_slot(
     events: Sequence[PauseEvent], first_slot: datetime, count: int, now: datetime
 ) -> list[float]:
-    """Price-pause minutes inside each of ``count`` quarters starting at ``first_slot``."""
+    """Paused minutes, price and stove, inside each of ``count`` quarters from ``first_slot``."""
     return [
-        paused_minutes(
-            events, first_slot + SLOT * i, first_slot + SLOT * (i + 1), now, PauseKind.PRICE
-        )
+        paused_minutes(events, first_slot + SLOT * i, first_slot + SLOT * (i + 1), now)
         for i in range(count)
     ]
 
